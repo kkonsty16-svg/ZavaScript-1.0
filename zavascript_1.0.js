@@ -29,8 +29,8 @@
       if (isDigit(c)) { let j = i, s = ''; while (j < src.length && (isDigit(src[j]) || src[j] === '.')) { s += src[j]; j++; } tokens.push({ type: 'NUMBER', value: parseFloat(s), line }); i = j; continue; }
       if (isIdStart(c)) { let j = i, s = ''; while (j < src.length && isId(src[j])) { s += src[j]; j++; } tokens.push({ type: 'ID', value: s, line }); i = j; continue; }
       const two = src.slice(i, i + 2);
-      if (['==', '!=', '<=', '>=', '&&', '||'].includes(two)) { tokens.push({ type: 'OP', value: two, line }); i += 2; continue; }
-      if ('+-*/%<>!(){}[];:,'.includes(c)) { tokens.push({ type: 'OP', value: c, line }); i++; continue; }
+      if (['==', '!=', '<=', '>=', '~=', '&&', '||'].includes(two)) { tokens.push({ type: 'OP', value: two, line }); i += 2; continue; }
+      if ('+-*/%<>!=(){}[];:,'.includes(c)) { tokens.push({ type: 'OP', value: c, line }); i++; continue; }
       throw new Error("Unknown character '" + c + "' (line " + line + ')');
     }
     tokens.push({ type: 'EOF', value: null, line });
@@ -59,7 +59,7 @@
     function parseExpr() { return parseOr(); }
     function parseOr() { let l = parseAnd(); while (isOp('||')) { next(); l = { type: 'Bin', op: '||', left: l, right: parseAnd() }; } return l; }
     function parseAnd() { let l = parseEq(); while (isOp('&&')) { next(); l = { type: 'Bin', op: '&&', left: l, right: parseEq() }; } return l; }
-    function parseEq() { let l = parseCmp(); while (isOp('==') || isOp('!=')) { const op = next().value; l = { type: 'Bin', op, left: l, right: parseCmp() }; } return l; }
+    function parseEq() { let l = parseCmp(); while (isOp('==') || isOp('!=') || isOp('~=')) { const op = next().value; l = { type: 'Bin', op, left: l, right: parseCmp() }; } return l; }
     function parseCmp() { let l = parseAdd(); while (isOp('<') || isOp('>') || isOp('<=') || isOp('>=')) { const op = next().value; l = { type: 'Bin', op, left: l, right: parseAdd() }; } return l; }
     function parseAdd() { let l = parseMul(); while (isOp('+') || isOp('-')) { const op = next().value; l = { type: 'Bin', op, left: l, right: parseMul() }; } return l; }
     function parseMul() { let l = parseUnary(); while (isOp('*') || isOp('/') || isOp('%')) { const op = next().value; l = { type: 'Bin', op, left: l, right: parseUnary() }; } return l; }
@@ -121,6 +121,7 @@
         if (isKw('click')) { next(); expectKw('on'); const id = expectIdString(); return { kind: 'click', id }; }
         if (isKw('input')) { next(); expectKw('on'); const id = expectIdString(); return { kind: 'input', id }; }
         if (isKw('load')) { next(); return { kind: 'load' }; }
+        if (isKw('frame')) { next(); return { kind: 'frame' }; }
         if (isKw('every')) { next(); const n = expect('NUMBER').value; if (n <= 0) throw new Error('every N: N > 0'); const unit = next().value; if (unit !== 'sec') throw new Error("Expected 'sec'"); return { kind: 'every', seconds: n }; }
         throw new Error("Unknown event after 'At': '" + peek().value + "'");
       }
@@ -275,7 +276,7 @@
       case 'Join': return '((Array.isArray(' + genExpr(e.arr) + ') ? ' + genExpr(e.arr) + '.join(' + genExpr(e.sep) + ') : String(' + genExpr(e.arr) + ')))';
       case 'Short': return '(function(__n){ __n = Number(' + genExpr(e.arg) + ') || 0; var __a = Math.abs(__n); if (__a < 1000) return String(Math.floor(__n)); var __u = ["K","M","B","T","Qa","Qi"]; var __i = -1; do { __n /= 1000; __i++; } while (Math.abs(__n) >= 1000 && __i < __u.length - 1); return (Math.round(__n * 10) / 10) + __u[__i]; })()';
       case 'Unary': return '(' + e.op + genExpr(e.arg) + ')';
-      case 'Bin': { const op = e.op === '==' ? '===' : e.op === '!=' ? '!==' : e.op; return '(' + genExpr(e.left) + ' ' + op + ' ' + genExpr(e.right) + ')'; }
+      case 'Bin': { const op = e.op === '==' ? '===' : e.op === '!=' ? '!==' : e.op === '~=' ? '==' : e.op; return '(' + genExpr(e.left) + ' ' + op + ' ' + genExpr(e.right) + ')'; }
       default: throw new Error('Unknown expression: ' + e.type);
     }
   }
@@ -287,7 +288,7 @@
       case 'mutate': {
         const ref = '__za_' + a.name; const rhs = g(a.rhs);
         if (a.op === '+') return pad + ref + ' = (Number(' + ref + ') || 0) + (' + rhs + ');';
-        if (a.op === '-') return pad + '{ const __l = (Number(' + ref + ') || 0); const __r = Number(' + rhs + ') || 0; ' + ref + ' = (__l < __r ? __l : __l - __r); }';
+        if (a.op === '-') return pad + '{ const __l = (Number(' + ref + ') || 0); const __r = Number(' + rhs + ') || 0; ' + ref + ' = Math.max(0, __l - __r); }';
         if (a.op === '*') return pad + ref + ' = (Number(' + ref + ') || 0) * (' + rhs + ');';
         if (a.op === '/') return pad + '{ const __l = (Number(' + ref + ') || 0); const __r = Number(' + rhs + ') || 0; if (__r !== 0) ' + ref + ' = __l / __r; }';
         throw new Error('Unknown operation: ' + a.op);
@@ -297,7 +298,7 @@
       case 'indexMutate': {
         const idx = g(a.index); const rhs = g(a.rhs); const arr = '__za_' + a.name;
         if (a.op === '+') return pad + '{ const __arr = ' + arr + '; if (Array.isArray(__arr)) { const __i = ' + idx + '; __arr[__i] = (Number(__arr[__i]) || 0) + (' + rhs + '); } }';
-        if (a.op === '-') return pad + '{ const __arr = ' + arr + '; if (Array.isArray(__arr)) { const __i = ' + idx + '; const __l = (Number(__arr[__i]) || 0); const __r = Number(' + rhs + ') || 0; __arr[__i] = (__l < __r ? __l : __l - __r); } }';
+        if (a.op === '-') return pad + '{ const __arr = ' + arr + '; if (Array.isArray(__arr)) { const __i = ' + idx + '; const __l = (Number(__arr[__i]) || 0); const __r = Number(' + rhs + ') || 0; __arr[__i] = Math.max(0, __l - __r); } }';
         if (a.op === '*') return pad + '{ const __arr = ' + arr + '; if (Array.isArray(__arr)) { const __i = ' + idx + '; __arr[__i] = (Number(__arr[__i]) || 0) * (' + rhs + '); } }';
         if (a.op === '/') return pad + '{ const __arr = ' + arr + '; if (Array.isArray(__arr)) { const __i = ' + idx + '; const __l = (Number(__arr[__i]) || 0); const __r = Number(' + rhs + ') || 0; if (__r !== 0) __arr[__i] = __l / __r; } }';
         throw new Error('Unknown operation: ' + a.op);
@@ -361,7 +362,7 @@
         case 'Join': return '((Array.isArray(' + g(e.arr) + ') ? ' + g(e.arr) + '.join(' + g(e.sep) + ') : String(' + g(e.arr) + ')))';
         case 'Short': return '(function(__n){ __n = Number(' + g(e.arg) + ') || 0; var __a = Math.abs(__n); if (__a < 1000) return String(Math.floor(__n)); var __u = ["K","M","B","T","Qa","Qi"]; var __i = -1; do { __n /= 1000; __i++; } while (Math.abs(__n) >= 1000 && __i < __u.length - 1); return (Math.round(__n * 10) / 10) + __u[__i]; })()';
         case 'Unary': return '(' + e.op + g(e.arg) + ')';
-        case 'Bin': { const op = e.op === '==' ? '===' : e.op === '!=' ? '!==' : e.op; return '(' + g(e.left) + ' ' + op + ' ' + g(e.right) + ')'; }
+        case 'Bin': { const op = e.op === '==' ? '===' : e.op === '!=' ? '!==' : e.op === '~=' ? '==' : e.op; return '(' + g(e.left) + ' ' + op + ' ' + g(e.right) + ')'; }
         default: throw new Error('Unknown expression: ' + e.type);
       }
     }
@@ -373,16 +374,20 @@
     const genExpr2 = makeGenExpr(declared);
     const lines = ['"use strict";', '', 'window.__ZAVA__ = window.__ZAVA__ || {};'];
 
-    for (const v of program.vars) lines.push('window.__ZAVA__[' + JSON.stringify(v.name) + '] = ' + genExpr2(v.value) + ';');
-    lines.push('');
+    // Сначала — геттеры/сеттеры для всех zav-переменных, чтобы ссылки между ними работали.
     for (const v of program.vars) {
       const safe = '__za_' + v.name;
+      lines.push('window.__ZAVA__[' + JSON.stringify(v.name) + '] = 0;');
       lines.push('try { Object.defineProperty(window, ' + JSON.stringify(safe) + ', {');
       lines.push('  get: () => window.__ZAVA__[' + JSON.stringify(v.name) + '],');
       lines.push('  set: (v) => { window.__ZAVA__[' + JSON.stringify(v.name) + '] = v; },');
       lines.push('  configurable: true');
       lines.push('}); } catch (e) { window[' + JSON.stringify(safe) + '] = window.__ZAVA__[' + JSON.stringify(v.name) + ']; }');
     }
+    lines.push('');
+    // Затем — присваивания по порядку.
+    for (const v of program.vars) lines.push('window.__ZAVA__[' + JSON.stringify(v.name) + '] = ' + genExpr2(v.value) + ';');
+    lines.push('');
 
     const bindings = [];
     for (const fn of program.functions) {
@@ -390,15 +395,14 @@
         const b = fn.blocks[bi];
         const fnName = '__zf_' + fn.name + '_' + bi;
         const hasAwait = b.actions.some(a => a.type === 'wait');
-        const hasFrame = b.actions.some(a => a.type === 'frame');
         const body = b.actions.map(a => genAction(a, 1, genExpr2)).join('\n');
         lines.push('', (hasAwait ? 'async ' : '') + 'function ' + fnName + '() {', body, '}');
-        if (hasFrame) bindings.push('(function __loop_' + fnName + '() { ' + fnName + '(); window.__ZAVA_FRAMES__ = window.__ZAVA_FRAMES__ || []; window.__ZAVA_FRAMES__.push(requestAnimationFrame(__loop_' + fnName + ')); })();');
         const ev = b.event;
         if (ev.kind === 'click') bindings.push('{ const __el = document.getElementById(' + JSON.stringify(ev.id) + '); if (__el) { __el.style.touchAction = "manipulation"; __el.addEventListener("click", ' + fnName + '); } else console.warn("[Zava] No element #' + ev.id + '"); }');
         else if (ev.kind === 'input') bindings.push('{ const __el = document.getElementById(' + JSON.stringify(ev.id) + '); if (__el) __el.addEventListener("input", ' + fnName + '); }');
         else if (ev.kind === 'every') bindings.push('window.__ZAVA_TIMERS__ = window.__ZAVA_TIMERS__ || []; window.__ZAVA_TIMERS__.push(setInterval(' + fnName + ', ' + (ev.seconds * 1000) + '));');
         else if (ev.kind === 'load') bindings.push('if (document.readyState === "complete") queueMicrotask(' + fnName + '); else window.addEventListener("load", ' + fnName + ');');
+        else if (ev.kind === 'frame') bindings.push('window.__ZAVA_FRAMES__ = window.__ZAVA_FRAMES__ || []; (function __loop_' + fnName + '() { ' + fnName + '(); window.__ZAVA_FRAMES__.push(requestAnimationFrame(__loop_' + fnName + ')); })();');
         else if (ev.kind === 'compare') bindings.push('window.__ZAVA_WATCHERS__ = window.__ZAVA_WATCHERS__ || []; (function(){ let __prev = false; window.__ZAVA_WATCHERS__.push(setInterval(function(){ const __now = !!(' + genExpr2(ev.cond) + '); if (__now && !__prev) ' + fnName + '(); __prev = __now; }, 50)); })();');
       }
     }
